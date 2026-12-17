@@ -6,6 +6,7 @@ extends Node
 var shots := OS.get_environment("SHOTS")
 var choice := int(OS.get_environment("CHOICE")) if OS.get_environment("CHOICE") != "" else 0
 var fails := 0
+const RestartChecks := preload("res://tests/restart_checks.gd")
 const RAW := ["INT ", "STR ", "STL", "CHA ", "HP ", "_trust", "society_", "stealth", "student_id", "= "]
 
 func wait(t: float) -> void:
@@ -255,12 +256,13 @@ func _ready() -> void:
 	check(snapshot == snap2, "talking again changes nothing %s" % [snap2])
 	await shot("09_society")
 
-	# persistence across scenes
-	await walk_to(Vector2(92, 140))
-	await walk_to(Vector2(92, 126))
+	# persistence across scenes (classroom and back; the dorm would end the night)
+	check(Game.hud_objective.text == "Objective: Return to your dorm room", "objective now says to return to the dorm")
+	await walk_to(Vector2(1184, 150))
+	await walk_to(Vector2(1184, 132))
 	await wait(1.0)
 	await idle()
-	await walk_to(Vector2(582, 124))
+	await walk_to(Vector2(62, 134))
 	await wait(1.0)
 	await idle()
 	hall = scene()
@@ -270,5 +272,33 @@ func _ready() -> void:
 	await wait(0.4)
 	await shot("10_record_after")
 	check(raw_text_on_screen().is_empty(), "no raw variable text at the end %s" % [raw_text_on_screen()])
+	await Game.character_menu.close()
+	await wait(0.2)
+
+	# WIN: walk back into the dorm
+	await walk_to(Vector2(92, 140))
+	await walk_to(Vector2(92, 126))
+	await wait(2.5)
+	check(Game.ended and Game.end_screen.visible and Game.end_screen.result == "win", "reaching the dorm shows the win screen")
+	check(Game.end_screen.title_label.text == "Night Survived", "win screen title")
+	check(Game.busy, "gameplay is blocked on the win screen")
+	var pos_before: Vector2 = scene().player.position
+	Input.action_press("move_up")
+	await wait(0.4)
+	Input.action_release("move_up")
+	check(scene().player.position == pos_before, "player cannot move on the win screen")
+	await shot("11_win")
+
+	# RESTART after winning
+	Game.end_screen.play_again.pressed.emit()
+	await wait(1.5)
+	await idle()
+	var problems: Array = RestartChecks.fresh_night_failures(get_tree())
+	check(problems.is_empty(), "restart after winning gives a fresh night %s" % [problems])
+	await walk_to(Vector2(582, 124))
+	await wait(1.0)
+	await idle()
+	hall = scene()
+	check(hall.boss != null and hall.society == null and lights_near.call() == 0, "after restart the boss is back, no ID and no Society Member")
 	print("DONE fails=%d" % fails)
 	get_tree().quit(1 if fails > 0 else 0)

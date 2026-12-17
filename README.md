@@ -21,6 +21,22 @@ The first time it opens, Godot imports the art. That takes a few seconds.
 | Esc | Close menus, back out of the attack menu in battle |
 | F11 | Toggle fullscreen |
 
+## Objective, winning and losing
+
+**The night's objective** appears in the top-left HUD and changes as you progress:
+1. Investigate the east wing hallway (deal with the Possessed Student)
+2. Search where the ghost vanished (pick up the Torn Student ID)
+3. Answer to the Society in the hallway (Imogen Vale's two questions)
+4. Return to your dorm room
+
+The current step is worked out from the story flags in `Game.objective_step()`, so there is no separate counter to fall out of sync. When the step changes, a notice appears.
+
+- **Win:** walk into your dorm after step 3. The "Night Survived" screen appears with an ending that depends on your ID choice, plus a summary of your attributes and standing.
+- **Lose:** run out of health in the boss fight. The red "You Were Taken" screen appears.
+- **On both screens:** movement and interaction stop, and you get **Play again** or **Main menu**.
+
+**Restart** (`Game.restart()`) wipes the player data, story flags, day counter, one-time reward claims, notices, menus and music, then reloads the dorm at the starting spot. Rooms rebuild their boss, ID pickup and Society Member from the flags, so the world resets with no duplicates. The end screen is created once and only shown or hidden.
+
 ## What is in this version
 
 ### Character progression (`scripts/player_stats.gd`)
@@ -76,7 +92,7 @@ Every answer builds Charisma. If you haven't picked up the ID yet, she sends you
 ### Turn-based battle (`scripts/battle.gd`)
 - The menu is **FIGHT / BAG / STUDY / RUN**. FIGHT opens four attack buttons, with a description strip and a uses-left panel.
 - Turn order comes from Speed. Damage comes from Strength, Intelligence and Charisma. Running away depends on Speed.
-- If you lose, you wake up in your dorm with full health and keep all your progress.
+- If your health reaches 0 the night is lost (see above).
 
 ## Art and sizes
 
@@ -107,24 +123,32 @@ assets/source/         your original sprite sheets (Godot ignores this folder)
 tests/                 automated play-through (smoke.tscn) and a Student Record screenshot (menu_shot.tscn)
 ```
 
-## Automated check
+## Automated checks
 
-`tests/smoke.tscn` plays the whole loop and prints PASS or FAIL for 40 checks. It covers:
-- no raw variable text anywhere on screen
-- the HUD health bar following damage and healing
-- the Student Record
-- tea
-- class progression and the once-per-day rule
-- sleeping
-- the boss fight and its rewards
-- the ID card and glow disappearing together
-- the Society Member's choices
-- repeat-talk protection
-- persistence after leaving and returning
+**Restart test** (`tests/restart_test.tscn`):
+- Starts a game, attends a class and drinks a tea.
+- Fights the boss with 3 health and genuinely loses.
+- Checks the game-over screen.
+- Presses Play again twice and checks for a fresh night each time:
+  - start position (320, 250)
+  - 36 health and 3 teas
+  - level 1 attributes
+  - cleared flags, standing and day
+  - the first objective
+  - one end screen, with no leftovers
+- Checks that the boss is back and that class rewards Intelligence again.
 
-Set `CHOICE=1` to test the refuse path instead of cooperate.
+The expected values are written out by hand in `tests/restart_checks.gd`, so the test catches real regressions. It was confirmed to fail on four deliberate breaks:
+- restart not clearing flags
+- reward claims not cleared
+- starting health changed
+- start position moved
+
+**Full playthrough** (`tests/smoke.tscn`) runs 47 checks through the whole slice, up to the win screen and a restart. It covers both the cooperate and refuse paths.
 
 ```
+godot --headless res://tests/restart_test.tscn
 godot --headless res://tests/smoke.tscn
 CHOICE=1 godot --headless res://tests/smoke.tscn
 ```
+Each exits with code 0 on success.

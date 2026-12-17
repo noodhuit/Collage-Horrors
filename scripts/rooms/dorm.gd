@@ -48,19 +48,17 @@ func build() -> void:
 
 
 func on_enter() -> void:
+	if Game.objective_ready_to_finish():
+		Game.win()
+		return
 	if not Game.flags.get("intro", false):
 		Game.flags["intro"] = true
 		await Game.say([
 			"First week of college. You befriended the popular kids, and now everyone whispers when you walk past.",
 			"Tonight the halls are quiet. Too quiet. There's an unread message waiting on your laptop.",
+			"Your goal tonight: find out what has been standing in the east wing hallway, recover any evidence, deal with whoever comes asking for it, and get back to this room alive.",
+			"Your current objective is always shown in the top-left corner.",
 			"[color=#d2aa5a]WASD / Arrows[/color] walk.   [color=#d2aa5a]E[/color] interact.   [color=#d2aa5a]C[/color] Student Record.   [color=#d2aa5a]F11[/color] fullscreen.",
-		])
-	elif Game.flags.get("woke_after_loss", false):
-		Game.flags.erase("woke_after_loss")
-		player.face("down")
-		await Game.say([
-			"You jolt awake in your own bed, soaked in cold sweat.",
-			"Your health is restored... but there are long, dark hairs on your pillow that aren't yours.",
 		])
 
 

@@ -37,10 +37,29 @@ var stats  # player_stats.gd: attributes, health, satchel, standing
 var flags := {}
 var day := 1
 
+## The night's objective. Each step is worked out from the story flags, so
+## there is no separate progress counter to fall out of sync.
+const OBJECTIVES := [
+	"Investigate the east wing hallway",
+	"Search where the ghost vanished",
+	"Answer to the Society in the hallway",
+	"Return to your dorm room",
+]
+const SOCIETY_RESOLVED := ["gave_id", "kept_id", "persuaded"]
+
 var next_spawn := "start"
 var spawn_override = null   # Vector2 or null
 var return_pos := Vector2.ZERO
-var busy := false
+## True while something (dialogue, a menu, a transition, an end screen)
+## should stop the player from moving or interacting.
+var busy := false:
+	get:
+		return _busy or ended
+	set(value):
+		_busy = value
+var _busy := false
+## True once the night is won or lost; cleared by restart().
+var ended := false
 var transitioning := false
 var auto_advance := false   # used by automated tests to skip key presses
 var test_choice := -1       # automated tests: which dialogue option to pick
@@ -55,6 +74,9 @@ var character_menu  # character_menu.gd instance
 var hud_layer: CanvasLayer
 var hud_room: Label
 var hud_health  # health_bar.gd instance
+var hud_objective: Label
+var end_screen  # end_screen.gd instance
+var _last_objective := -1
 var fade_layer: CanvasLayer
 var fade_rect: ColorRect
 var notice_layer: CanvasLayer
@@ -93,7 +115,112 @@ func _ready() -> void:
 func new_game() -> void:
 	flags = {}
 	day = 1
+	_last_objective = -1
 	stats.reset()
+
+
+# ---------------------------------------------------------------- objective
+func objective_step() -> int:
+	if not flags.get("boss_defeated", false):
+		return 0
+	if not flags.get("got_student_id", false):
+		return 1
+	if not SOCIETY_RESOLVED.has(flags.get("society_choice", "")):
+		return 2
+	return 3
+
+
+func objective_text() -> String:
+	return OBJECTIVES[objective_step()]
+
+
+## Every step before the last is done: walking into the dorm now wins.
+func objective_ready_to_finish() -> bool:
+	return objective_step() == OBJECTIVES.size() - 1
+
+
+func _process(_delta: float) -> void:
+	if hud_objective == null or not hud_layer.visible:
+		return
+	var step := objective_step()
+	if step != _last_objective:
+		hud_objective.text = "Objective: " + OBJECTIVES[step]
+		if _last_objective != -1:
+			notice("New objective: " + OBJECTIVES[step], Color("e2c890"))
+		_last_objective = step
+
+
+# ---------------------------------------------------------------- win / lose / restart
+func win() -> void:
+	if ended:
+		return
+	ended = true
+	play_music("ambient")
+	sfx("chime")
+	var body := "You made it back to your room with the truth about the east wing. "
+	match flags.get("society_choice", ""):
+		"gave_id":
+			body += "The ID card is in Imogen Vale's blazer now. The Society trusts you. The Journalism Club may never forgive you."
+		"kept_id":
+			body += "The ID card with your face on it is in your satchel. The Society is watching you, but you still hold the proof."
+		_:
+			body += "You talked your way into keeping the ID card. Both sides think you're on theirs. For now."
+	end_screen.show_win(body, _summary())
+
+
+func game_over() -> void:
+	if ended:
+		return
+	ended = true
+	play_music("")
+	sfx("scream", -4.0, 0.7)
+	end_screen.show_lose(
+		"The Possessed Student dragged you into the floorboards. Tomorrow your name will be on the register, in your handwriting, forty times.",
+		_summary())
+
+
+func _summary() -> String:
+	var parts := []
+	for id in stats.ATTRIBUTE_ORDER:
+		parts.append("%s %d" % [stats.ATTRIBUTES[id].name, stats.level(id)])
+	return "Night %d.  %s.\nThe Society: %s.  Journalism Club: %s." % [
+		day, ",  ".join(parts),
+		stats.standing_word(stats.society_trust), stats.standing_word(stats.journalism_trust)]
+
+
+## Starts a fresh night. Rooms build their enemies, pickups and NPCs from the
+## flags, so resetting the data here resets the world too.
+func restart(scene_path := DORM) -> void:
+	if transitioning:
+		return
+	transitioning = true
+	await fade(1.0, 0.5)
+	end_screen.close()
+	_clear_session_ui()
+	new_game()
+	ended = false
+	_busy = false
+	next_spawn = "start"
+	spawn_override = null
+	return_pos = Vector2.ZERO
+	get_tree().change_scene_to_file(scene_path)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await fade(0.0, 0.5)
+	transitioning = false
+
+
+func _clear_session_ui() -> void:
+	_toast_queue.clear()
+	toast_label.modulate.a = 0.0
+	for c in notice_box.get_children():
+		notice_box.remove_child(c)
+		c.queue_free()
+	if character_menu.is_open:
+		character_menu.is_open = false
+		character_menu.visible = false
+	dialogue.visible = false
+	play_music("")
 
 
 # ---------------------------------------------------------------- input
@@ -220,6 +347,12 @@ void fragment() {
 	vb.add_child(hud_room)
 	hud_health = preload("res://scripts/ui/health_bar.gd").new("Health", 138.0)
 	vb.add_child(hud_health)
+	hud_objective = Label.new()
+	hud_objective.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hud_objective.custom_minimum_size = Vector2(138, 0)
+	hud_objective.add_theme_color_override("font_color", Color("e2c890"))
+	hud_objective.add_theme_constant_override("line_spacing", -2)
+	vb.add_child(hud_objective)
 	var record := Button.new()
 	record.text = "Student Record  [C]"
 	record.focus_mode = Control.FOCUS_NONE
@@ -262,6 +395,10 @@ void fragment() {
 	add_child(dialogue)
 	character_menu = preload("res://scripts/ui/character_menu.gd").new()
 	add_child(character_menu)
+	end_screen = preload("res://scripts/ui/end_screen.gd").new()
+	add_child(end_screen)
+	end_screen.play_again_pressed.connect(restart)
+	end_screen.menu_pressed.connect(func(): restart(TITLE))
 
 	fade_layer = CanvasLayer.new()
 	fade_layer.layer = 50
@@ -379,6 +516,7 @@ func start_battle(player_pos: Vector2) -> void:
 	transitioning = false
 
 
+## Leaves a battle that was won or escaped. Losing calls game_over() instead.
 func end_battle(result: String) -> void:
 	transitioning = true
 	await fade(1.0, 0.6)
@@ -393,12 +531,6 @@ func end_battle(result: String) -> void:
 			next_spawn = "battle_return"
 			spawn_override = Vector2(maxf(120.0, return_pos.x - 110.0), return_pos.y)
 			get_tree().change_scene_to_file(HALLWAY)
-		_:
-			stats.full_heal()
-			flags["woke_after_loss"] = true
-			next_spawn = "bed"
-			spawn_override = null
-			get_tree().change_scene_to_file(DORM)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	await fade(0.0, 0.6)

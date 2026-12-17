@@ -693,5 +693,4 @@ func _lose() -> void:
 	tw.tween_property(player_sprite, "modulate:a", 0.0, 0.6)
 	await tw.finished
 	await say("You collapse. The last thing you hear is your name, read aloud from an old register...")
-	Game.play_music("")
-	Game.end_battle("lose")
+	Game.game_over()
