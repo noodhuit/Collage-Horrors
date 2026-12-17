@@ -1,8 +1,6 @@
 extends CharacterBody2D
 ## Top-down player. Origin is at the character's feet.
 
-const SPEED := 92.0
-
 var sprite: AnimatedSprite2D
 var facing := "down"
 var room: Node  # the room.gd instance this player walks in
@@ -49,7 +47,7 @@ func _physics_process(_delta: float) -> void:
 		_animate(Vector2.ZERO)
 		return
 	var v := Input.get_vector("move_left", "move_right", "move_up", "move_down")
-	velocity = v * SPEED
+	velocity = v * Game.stats.walk_speed()
 	move_and_slide()
 	_animate(v)
 

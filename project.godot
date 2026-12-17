@@ -10,7 +10,7 @@ config_version=5
 
 [application]
 
-config/name="Collage Horrors"
+config/name="College Horrors"
 config/description="First playable prototype: dorm, hallway boss fight, classroom."
 run/main_scene="res://scenes/title.tscn"
 config/features=PackedStringArray("4.6")

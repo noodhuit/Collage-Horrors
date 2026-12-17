@@ -31,7 +31,7 @@ func _ready() -> void:
 	layer.add_child(ui)
 
 	var title := Label.new()
-	title.text = "Collage Horrors"
+	title.text = "College Horrors"
 	title.add_theme_font_override("font", Game.title_font)
 	title.add_theme_font_size_override("font_size", 64)
 	title.add_theme_color_override("font_color", Color("e2c890"))
@@ -65,7 +65,7 @@ func _ready() -> void:
 	ui.add_child(quit)
 
 	var hint := Label.new()
-	hint.text = "WASD / Arrows: move     E / Space: interact     Esc: back"
+	hint.text = "WASD / Arrows  move      E  interact      C  Student Record"
 	hint.add_theme_color_override("font_color", Color("8a7a6a"))
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.position = Vector2(0, 326)

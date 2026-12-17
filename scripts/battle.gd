@@ -2,45 +2,49 @@ extends Node2D
 ## Turn-based boss battle in the style of classic monster-battler menus:
 ## FIGHT / BAG / STUDY / RUN, with four attack buttons under FIGHT.
 
+## Each move draws on one attribute from Game.stats.
 const MOVES := [
 	{"name": "Textbook Bash", "stat": "strength", "power": 7, "pp": 15, "acc": 0.95, "kind": "damage",
-		"desc": "STR: swing a heavy old textbook."},
+		"desc": "Swing a heavy old textbook."},
 	{"name": "Recite Latin", "stat": "intelligence", "power": 5, "pp": 6, "acc": 1.0, "kind": "latin",
-		"desc": "INT: old words wound old things."},
+		"desc": "Old words wound old things."},
 	{"name": "Sharp Retort", "stat": "charisma", "power": 4, "pp": 10, "acc": 0.95, "kind": "debuff",
-		"desc": "CHA: a cutting remark. Lowers her attack."},
-	{"name": "Slip Away", "stat": "stealth", "power": 0, "pp": 8, "acc": 1.0, "kind": "evade",
-		"desc": "STL: melt into shadow. Raises evasion."},
+		"desc": "A cutting remark. Lowers her attack."},
+	{"name": "Slip Away", "stat": "speed", "power": 0, "pp": 8, "acc": 1.0, "kind": "evade",
+		"desc": "Dart into shadow. Raises evasion."},
 ]
 
 const ENEMY_MOVES := [
-	{"name": "Claw Swipe", "anim": "attack1", "power": 6, "acc": 0.95, "fx": "fx_claw", "weight": 40},
-	{"name": "Lunge", "anim": "attack2", "power": 8, "acc": 0.85, "fx": "fx_slash", "weight": 30},
-	{"name": "Tentacle Rift", "anim": "attack3", "power": 11, "acc": 0.72, "fx": "fx_rift", "weight": 20},
+	{"name": "Claw Swipe", "anim": "attack1", "power": 5, "acc": 0.95, "fx": "fx_claw", "weight": 40},
+	{"name": "Lunge", "anim": "attack2", "power": 7, "acc": 0.85, "fx": "fx_slash", "weight": 30},
+	{"name": "Tentacle Rift", "anim": "attack3", "power": 10, "acc": 0.72, "fx": "fx_rift", "weight": 20},
 	{"name": "Whisper Your Name", "anim": "hit", "power": 2, "acc": 1.0, "fx": "fx_eye", "weight": 10},
 ]
 
+const HealthBar := preload("res://scripts/ui/health_bar.gd")
 const ENEMY_NAME := "The Possessed Student"
 const ENEMY_POS := Vector2(470, 194)
 const PLAYER_POS := Vector2(150, 300)
 
-var enemy_max := 64
-var enemy_hp := 64
+var enemy_max := 58
+var enemy_hp := 58
 var enemy_atk_stage := 0
 var player_evade := 0
 var studied := false
 var half_warned := false
+var warned_slower := false
 var acting := false
+# tracked for the end-of-battle progression rewards
+var dodges := 0
+var used_latin := false
+var used_retort := false
 var pp: Array[int] = []
 
 var enemy: AnimatedSprite2D
 var player_sprite: Sprite2D
 var ui: Control
-var enemy_bar: ProgressBar
-var enemy_hp_label: Label
-var player_bar: ProgressBar
-var player_hp_label: Label
-var player_sub_label: Label
+var enemy_health  # health_bar.gd
+var player_health  # health_bar.gd
 var msg_label: RichTextLabel
 var msg_arrow: Label
 var cmd_panel: PanelContainer
@@ -51,6 +55,8 @@ var cmd_buttons: Array[Button] = []
 var move_buttons: Array[Button] = []
 var typing := false
 var waiting := false
+var desc_panel: PanelContainer
+var desc_label: Label
 signal advanced
 
 
@@ -107,28 +113,6 @@ func _panel(pos: Vector2, size: Vector2) -> PanelContainer:
 	return p
 
 
-func _bar() -> ProgressBar:
-	var b := ProgressBar.new()
-	b.show_percentage = false
-	b.custom_minimum_size = Vector2(0, 8)
-	b.max_value = 100
-	b.value = 100
-	b.add_theme_stylebox_override("fill", Game.theme.get_stylebox("fill", "ProgressBar").duplicate())
-	return b
-
-
-func _set_bar_color(b: ProgressBar) -> void:
-	var ratio := b.value / b.max_value
-	var c := Color("5e9a5a")
-	if ratio <= 0.2:
-		c = Color("c0303a")
-	elif ratio <= 0.5:
-		c = Color("d2aa5a")
-	var sb: StyleBoxFlat = b.get_theme_stylebox("fill")
-	sb.bg_color = c
-	sb.border_color = c
-
-
 func _build_ui() -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 15
@@ -139,46 +123,39 @@ func _build_ui() -> void:
 	layer.add_child(ui)
 
 	# enemy info (top-left)
-	var ep := _panel(Vector2(24, 22), Vector2(260, 0))
+	var ep := _panel(Vector2(24, 22), Vector2(270, 0))
 	var ev := VBoxContainer.new()
 	ev.add_theme_constant_override("separation", 1)
 	ep.add_child(ev)
 	var en := Label.new()
-	en.text = ENEMY_NAME.to_upper()
+	en.text = ENEMY_NAME
 	en.add_theme_color_override("font_color", Color("e2c890"))
 	ev.add_child(en)
 	var es := Label.new()
-	es.text = "Remnant  ·  Class of 1962"
+	es.text = "Remnant, class of 1962"
 	es.add_theme_color_override("font_color", Color("a08a6a"))
 	ev.add_child(es)
-	enemy_bar = _bar()
-	enemy_bar.max_value = enemy_max
-	enemy_bar.value = enemy_hp
-	ev.add_child(enemy_bar)
-	enemy_hp_label = Label.new()
-	enemy_hp_label.text = "HP ??/??"
-	enemy_hp_label.add_theme_color_override("font_color", Color("a08a6a"))
-	ev.add_child(enemy_hp_label)
+	enemy_health = HealthBar.new("Health", 0.0)
+	enemy_health.show_numbers = false
+	ev.add_child(enemy_health)
+	enemy_health.set_values(enemy_hp, enemy_max)
 
 	# player info (right, above the menu)
-	var pp_panel := _panel(Vector2(370, 190), Vector2(250, 0))
+	var pp_panel := _panel(Vector2(370, 186), Vector2(250, 0))
 	var pv := VBoxContainer.new()
 	pv.add_theme_constant_override("separation", 1)
 	pp_panel.add_child(pv)
 	var pn := Label.new()
-	pn.text = "YOU"
+	pn.text = "You"
 	pn.add_theme_color_override("font_color", Color("e2c890"))
 	pv.add_child(pn)
-	player_sub_label = Label.new()
-	player_sub_label.add_theme_color_override("font_color", Color("a08a6a"))
-	pv.add_child(player_sub_label)
-	player_bar = _bar()
-	player_bar.max_value = Game.max_hp
-	player_bar.value = Game.hp
-	pv.add_child(player_bar)
-	player_hp_label = Label.new()
-	pv.add_child(player_hp_label)
-	_refresh_player()
+	var ps := Label.new()
+	ps.text = "First-year student"
+	ps.add_theme_color_override("font_color", Color("a08a6a"))
+	pv.add_child(ps)
+	player_health = HealthBar.new("Health", 0.0)
+	pv.add_child(player_health)
+	player_health.set_values(Game.stats.hp, Game.stats.max_hp)
 
 	# message box
 	var mp := _panel(Vector2(8, 278), Vector2(400, 78))
@@ -231,6 +208,16 @@ func _build_ui() -> void:
 		move_buttons.append(b)
 	move_panel.visible = false
 
+	desc_panel = _panel(Vector2(8, 248), Vector2(354, 0))
+	var dsb: StyleBoxFlat = Game.theme.get_stylebox("panel", "PanelContainer").duplicate()
+	dsb.set_content_margin_all(4)
+	dsb.content_margin_left = 8
+	desc_panel.add_theme_stylebox_override("panel", dsb)
+	desc_label = Label.new()
+	desc_label.add_theme_color_override("font_color", Color("b8a88a"))
+	desc_panel.add_child(desc_label)
+	desc_panel.visible = false
+
 	info_panel = _panel(Vector2(414, 278), Vector2(218, 78))
 	var iv := VBoxContainer.new()
 	iv.add_theme_constant_override("separation", 2)
@@ -238,38 +225,38 @@ func _build_ui() -> void:
 	info_label = Label.new()
 	info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info_label.custom_minimum_size = Vector2(204, 0)
-	info_label.add_theme_font_size_override("font_size", 16)
-	info_label.add_theme_constant_override("line_spacing", -5)
+	info_label.add_theme_constant_override("line_spacing", -3)
 	iv.add_child(info_label)
 	var back := Button.new()
-	back.text = "BACK [Esc]"
-	back.add_theme_stylebox_override("normal", Game._box(Color("2a1218"), Color("6e4a2a"), 1))
-	back.custom_minimum_size = Vector2(0, 18)
+	back.text = "Back  [Esc]"
+	for st in ["normal", "hover", "focus", "pressed"]:
+		var bsb: StyleBoxFlat = Game.theme.get_stylebox(st, "Button").duplicate()
+		bsb.set_content_margin_all(1)
+		back.add_theme_stylebox_override(st, bsb)
 	back.pressed.connect(_main_menu)
 	iv.add_child(back)
 	info_panel.visible = false
 
 
 func _refresh_player() -> void:
-	player_bar.max_value = Game.max_hp
-	player_hp_label.text = "HP %d/%d" % [max(Game.hp, 0), Game.max_hp]
-	player_sub_label.text = "Student  ·  INT %d  STR %d" % [Game.stats.intelligence, Game.stats.strength]
-	_set_bar_color(player_bar)
+	player_health.set_values(Game.stats.hp, Game.stats.max_hp)
 
 
 func _refresh_moves() -> void:
 	for i in MOVES.size():
-		move_buttons[i].text = "%s  %d/%d" % [MOVES[i].name, pp[i], MOVES[i].pp]
+		move_buttons[i].text = MOVES[i].name
 		move_buttons[i].disabled = pp[i] <= 0
 
 
 func _show_move_info(i: int) -> void:
 	Game.sfx("blip", -8.0)
 	var m: Dictionary = MOVES[i]
-	var extra := ""
+	var attr_name: String = Game.stats.ATTRIBUTES[m.stat].name
+	var line1 := attr_name
 	if m.kind == "latin":
-		extra = " Power %d." % _latin_power()
-	info_label.text = "%s%s" % [m.desc, extra]
+		line1 += "  ·  Power %d" % Game.stats.latin_power()
+	info_label.text = "%s\nUses left  %d / %d" % [line1, pp[i], m.pp]
+	desc_label.text = m.desc
 
 
 # ---------------------------------------------------------------- messages
@@ -341,6 +328,7 @@ func _main_menu() -> void:
 	acting = false
 	move_panel.visible = false
 	info_panel.visible = false
+	desc_panel.visible = false
 	cmd_panel.visible = true
 	msg_label.get_parent().visible = true
 	_set_text("What will you do?")
@@ -351,6 +339,7 @@ func _hide_menus() -> void:
 	cmd_panel.visible = false
 	move_panel.visible = false
 	info_panel.visible = false
+	desc_panel.visible = false
 	msg_label.get_parent().visible = true
 
 
@@ -363,6 +352,7 @@ func _on_fight() -> void:
 	_refresh_moves()
 	move_panel.visible = true
 	info_panel.visible = true
+	desc_panel.visible = true
 	for i in move_buttons.size():
 		if not move_buttons[i].disabled:
 			move_buttons[i].grab_focus()
@@ -377,8 +367,7 @@ func _on_move(i: int) -> void:
 	Game.sfx("select")
 	_hide_menus()
 	pp[i] -= 1
-	await _player_move(i)
-	await _after_player_action()
+	await _resolve_turn(func(): await _player_move(i))
 
 
 func _on_bag() -> void:
@@ -387,19 +376,26 @@ func _on_bag() -> void:
 	acting = true
 	Game.sfx("select")
 	_hide_menus()
-	if Game.tea <= 0:
-		await say("Your bag only has crumpled lecture notes in it. No tea left!")
+	if not Game.stats.has_item("tea"):
+		await say("Your satchel only has crumpled lecture notes in it. No tea left!")
 		_main_menu()
 		return
-	Game.tea -= 1
-	var heal: int = min(15, Game.max_hp - Game.hp)
+	if Game.stats.hp >= Game.stats.max_hp:
+		await say("You're already at full health. Better save the tea.")
+		_main_menu()
+		return
+	await _resolve_turn(_drink_tea)
+
+
+func _drink_tea() -> void:
+	var before: int = Game.stats.hp
+	Game.stats.remove_item("tea")
 	await say("You drink a flask of chamomile tea.")
 	Game.sfx("heal")
-	Game.hp += heal
-	await _tween_bar(player_bar, Game.hp)
-	_refresh_player()
-	await say("You recovered %d HP. (%d tea left)" % [heal, Game.tea])
-	await _after_player_action()
+	Game.stats.heal(15)
+	await player_health.set_values(Game.stats.hp, Game.stats.max_hp, true)
+	var left: int = Game.stats.item_count("tea")
+	await say("You recovered %d health. %s" % [Game.stats.hp - before, "%d flasks left." % left if left > 0 else "That was your last flask."])
 
 
 func _on_study() -> void:
@@ -408,18 +404,22 @@ func _on_study() -> void:
 	acting = true
 	Game.sfx("select")
 	_hide_menus()
+	await _resolve_turn(_study)
+
+
+func _study() -> void:
 	await say("You study her movements, the way you'd study for an exam...")
 	if not studied:
 		studied = true
-		enemy_hp_label.text = "HP %d/%d" % [enemy_hp, enemy_max]
+		enemy_health.show_numbers = true
+		enemy_health.set_values(enemy_hp, enemy_max)
 		await say("Her body repeats the same motions, like a memory on a loop. She is a [color=#d2aa5a]Remnant[/color].")
-		await say("Remnants fear [color=#d2aa5a]old words[/color]. Your critical hit chance rose!")
+		await say("Remnants fear [color=#d2aa5a]old words[/color]. You'll find her weak spots more often now.")
+	elif Game.stats.level("intelligence") >= 2 and player_evade < 3:
+		player_evade += 1
+		await say("You predict the rhythm of her loop. Your evasion rose!")
 	else:
-		var ins := clampi(int(Game.stats.intelligence), 1, 5)
-		await say("You recall your lecture notes. Your Intelligence (%d) steadies your nerves." % ins)
-		player_evade = mini(player_evade + 1, 3)
-		await say("Your evasion rose!")
-	await _after_player_action()
+		await say("You can't learn anything more from watching. Time to act.")
 
 
 func _on_run() -> void:
@@ -428,9 +428,9 @@ func _on_run() -> void:
 	acting = true
 	Game.sfx("select")
 	_hide_menus()
-	var chance := 0.3 + 0.12 * float(Game.stats.stealth) + 0.05 * player_evade
+	var chance: float = Game.stats.run_chance() + 0.05 * player_evade
 	if randf() < chance:
-		await say("You slip into the shadows and back away...")
+		await say("You're quicker than she is. You slip into the shadows and back away...")
 		var tw := create_tween()
 		tw.tween_property(player_sprite, "modulate:a", 0.0, 0.4)
 		await tw.finished
@@ -438,25 +438,41 @@ func _on_run() -> void:
 		Game.end_battle("run")
 		return
 	await say("She jerks into your path. You can't get away!")
-	await _after_player_action()
-
-
-func _after_player_action() -> void:
-	if enemy_hp <= 0:
-		await _win()
-		return
 	await _enemy_turn()
-	if Game.hp <= 0:
+	if Game.stats.hp <= 0:
 		await _lose()
 		return
 	_main_menu()
 
 
+## Runs one round. Whoever is faster acts first: you, if your Speed is at
+## least the boss's, otherwise her.
+func _resolve_turn(player_action: Callable) -> void:
+	if Game.stats.acts_first():
+		await player_action.call()
+		if enemy_hp <= 0:
+			await _win()
+			return
+		await _enemy_turn()
+		if Game.stats.hp <= 0:
+			await _lose()
+			return
+	else:
+		if not warned_slower:
+			warned_slower = true
+			await say("She moves before you can. [color=#9ad08a]Speed[/color] decides who strikes first.")
+		await _enemy_turn()
+		if Game.stats.hp <= 0:
+			await _lose()
+			return
+		await player_action.call()
+		if enemy_hp <= 0:
+			await _win()
+			return
+	_main_menu()
+
+
 # ---------------------------------------------------------------- player moves
-func _latin_power() -> int:
-	return 5 + 3 * int(Game.stats.intelligence)
-
-
 func _crit() -> bool:
 	return randf() < (0.25 if studied else 0.0625)
 
@@ -472,28 +488,34 @@ func _player_move(i: int) -> void:
 		"damage":
 			await _lunge_player()
 			var crit := _crit()
-			var dmg := float(m.power) * (1.0 + 0.25 * (float(Game.stats[m.stat]) - 1.0)) * randf_range(0.85, 1.0)
+			var dmg: float = float(m.power) * Game.stats.strength_multiplier() * randf_range(0.85, 1.0)
 			if crit:
 				dmg *= 1.5
 			await _hurt_enemy(maxi(1, roundi(dmg)), crit)
 		"latin":
+			used_latin = true
 			Game.sfx("latin")
 			await _latin_fx()
 			var crit := _crit()
-			var dmg := float(_latin_power()) * 1.5 * randf_range(0.85, 1.0)
+			var dmg: float = float(Game.stats.latin_power()) * 1.5 * randf_range(0.85, 1.0)
 			if crit:
 				dmg *= 1.5
 			await _hurt_enemy(maxi(1, roundi(dmg)), crit)
 			await say("It's super effective!")
 		"debuff":
 			await _lunge_player()
-			var dmg := float(m.power) * randf_range(0.85, 1.0)
+			used_retort = true
+			var dmg: float = float(m.power) * (1.0 + 0.2 * (Game.stats.level("charisma") - 1)) * randf_range(0.85, 1.0)
 			await _hurt_enemy(maxi(1, roundi(dmg)), false)
 			if enemy_atk_stage <= -3:
 				await say("Her attack won't go any lower!")
 			else:
-				enemy_atk_stage -= 1
-				await say("She hesitates, wounded by the words. Her attack fell!")
+				var stages: int = Game.stats.retort_stages()
+				enemy_atk_stage = maxi(-3, enemy_atk_stage - stages)
+				if stages > 1:
+					await say("Your words cut deep. Her attack fell sharply!")
+				else:
+					await say("She hesitates, wounded by the words. Her attack fell!")
 		"evade":
 			var tw := create_tween()
 			tw.tween_property(player_sprite, "modulate:a", 0.35, 0.25)
@@ -542,9 +564,7 @@ func _hurt_enemy(dmg: int, crit: bool) -> void:
 		enemy.modulate = Color(1, 1, 1)
 		await get_tree().create_timer(0.06).timeout
 	enemy_hp = maxi(0, enemy_hp - dmg)
-	await _tween_bar(enemy_bar, enemy_hp)
-	if studied:
-		enemy_hp_label.text = "HP %d/%d" % [enemy_hp, enemy_max]
+	await enemy_health.set_values(enemy_hp, enemy_max, true)
 	if enemy_hp > 0:
 		_enemy_play("idle")
 	if crit:
@@ -552,13 +572,6 @@ func _hurt_enemy(dmg: int, crit: bool) -> void:
 	if enemy_hp > 0 and enemy_hp <= enemy_max / 2 and not half_warned:
 		half_warned = true
 		await say("She flickers. For a second she's just a frightened girl in a school shirt... then she isn't.")
-
-
-func _tween_bar(b: ProgressBar, v: float) -> void:
-	var tw := create_tween()
-	tw.tween_property(b, "value", v, 0.45)
-	tw.tween_callback(func(): _set_bar_color(b))
-	await tw.finished
 
 
 # ---------------------------------------------------------------- enemy
@@ -595,6 +608,7 @@ func _enemy_turn() -> void:
 	await get_tree().create_timer(dur * 0.3 + 0.15).timeout
 	_enemy_play("idle")
 	if not hit:
+		dodges += 1
 		await say("You dodged it!")
 		return
 	var mult := maxf(0.4, 1.0 + 0.2 * enemy_atk_stage)
@@ -606,15 +620,13 @@ func _enemy_turn() -> void:
 		await get_tree().create_timer(0.07).timeout
 		player_sprite.modulate = Color(1, 1, 1)
 		await get_tree().create_timer(0.07).timeout
-	Game.hp = maxi(0, Game.hp - dmg)
-	await _tween_bar(player_bar, Game.hp)
-	_refresh_player()
-	Game.stats_changed.emit()
+	Game.stats.damage(dmg)
+	await player_health.set_values(Game.stats.hp, Game.stats.max_hp, true)
 	if m.name == "Whisper Your Name":
 		if player_evade > -2:
 			player_evade -= 1
 		await say("She knows your name. She shouldn't. Your evasion fell!")
-	elif m.anim == "attack3" and Game.hp > 0:
+	elif m.anim == "attack3" and Game.stats.hp > 0:
 		await say("Something from under the floor grabbed at you!")
 
 
@@ -647,11 +659,32 @@ func _win() -> void:
 	await get_tree().create_timer(dur + 0.3).timeout
 	await say("%s sinks into the floorboards..." % ENEMY_NAME)
 	await say("A voice from everywhere at once: \"The college remembers.\"")
-	Game.add_stat("strength", 1)
-	Game.sfx("chime")
-	await say("You won! Your nerve hardens. [color=#d2aa5a]Strength +1.[/color]")
+	await say("You won!")
+	await _grant_battle_rewards()
 	Game.play_music("")
 	Game.end_battle("win")
+
+
+## One-time progression for beating this boss, based on how you fought.
+func _grant_battle_rewards() -> void:
+	var st = Game.stats
+	if st.has_claimed("boss1_strength"):
+		return
+	st.grant_xp("strength", 3, "boss1_strength")
+	await say("Surviving that fight hardened you. [color=#d8a46a]Strength[/color] experience gained.")
+	var speed_xp := 1 + mini(dodges, 2)
+	st.grant_xp("speed", speed_xp, "boss1_speed")
+	if dodges > 0:
+		await say("You dodged %d of her attacks. [color=#9ad08a]Speed[/color] experience gained." % dodges)
+	else:
+		await say("You kept on your feet. [color=#9ad08a]Speed[/color] experience gained.")
+	var int_xp := (1 if studied else 0) + (1 if used_latin else 0)
+	if int_xp > 0:
+		st.grant_xp("intelligence", int_xp, "boss1_intelligence")
+		await say("You fought with your head. [color=#8fb0d8]Intelligence[/color] experience gained.")
+	if used_retort:
+		st.grant_xp("charisma", 1, "boss1_charisma")
+		await say("Even a ghost flinched at your words. [color=#d88fb0]Charisma[/color] experience gained.")
 
 
 func _lose() -> void:

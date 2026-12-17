@@ -53,38 +53,47 @@ func on_enter() -> void:
 		await Game.say([
 			"First week of college. You befriended the popular kids, and now everyone whispers when you walk past.",
 			"Tonight the halls are quiet. Too quiet. There's an unread message waiting on your laptop.",
-			"[color=#d2aa5a]WASD / Arrow keys[/color] to walk.   [color=#d2aa5a]E[/color] to interact.   [color=#d2aa5a]F11[/color] fullscreen.",
+			"[color=#d2aa5a]WASD / Arrows[/color] walk.   [color=#d2aa5a]E[/color] interact.   [color=#d2aa5a]C[/color] Student Record.   [color=#d2aa5a]F11[/color] fullscreen.",
 		])
 	elif Game.flags.get("woke_after_loss", false):
 		Game.flags.erase("woke_after_loss")
 		player.face("down")
 		await Game.say([
 			"You jolt awake in your own bed, soaked in cold sweat.",
-			"Your HP is restored... but there are long, dark hairs on your pillow that aren't yours.",
+			"Your health is restored... but there are long, dark hairs on your pillow that aren't yours.",
 		])
 
 
 func _bed() -> void:
-	var c: int = await Game.ask("Your bed. The sheets smell of old lavender. Rest for a while?", ["Rest (restore HP)", "Not now"])
+	var c: int = await Game.ask("Your bed. The sheets smell of old lavender. Sleep until morning?", ["Sleep (restore health, start a new day)", "Not now"])
 	if c == 0:
 		await Game.fade(1.0, 0.5)
-		Game.hp = Game.max_hp
-		Game.stats_changed.emit()
+		Game.stats.full_heal()
+		Game.day += 1
 		Game.sfx("heal")
 		await get_tree().create_timer(0.4).timeout
 		await Game.fade(0.0, 0.5)
-		await Game.say(["You doze for an hour. Something scratched at the door twice. HP fully restored."])
+		await Game.say([
+			"You sleep until dawn. Something scratched at the door twice in the night.",
+			"[color=#d2aa5a]Day %d begins.[/color] Your health is fully restored, and a new lecture is on the timetable." % Game.day,
+		])
 
 
 func _bookshelf() -> void:
-	var book: Array = BOOKS[book_index % BOOKS.size()]
+	var idx := book_index % BOOKS.size()
+	var book: Array = BOOKS[idx]
 	book_index += 1
 	await Game.say(book)
+	if idx == 2:
+		# studying the Latin primer once is worth a little Intelligence
+		Game.stats.grant_xp("intelligence", 1, "read_latin_primer")
+	elif idx == 1 and Game.stats.level("intelligence") >= 3:
+		await Game.say(["[color=#8fb0d8](Intelligence)[/color] You count the photos. She appears in exactly thirteen of them, always one row behind someone who later left the college."])
 
 
 func _laptop() -> void:
 	if Game.flags.get("laptop_replied", false):
-		await Game.say(["Your inbox. No new messages.", "The webcam light blinks on for a second, then off."])
+		await _laptop_followup()
 		return
 	await Game.say([
 		"[color=#d2aa5a]FROM: The Journalism Club[/color]\n\"We know you're friends with them now. A student went missing after one of their 'meetings'.\"",
@@ -94,15 +103,35 @@ func _laptop() -> void:
 	var c: int = await Game.ask("Reply to someone?", ["Reply to the Journalism Club", "Reply to the Society", "Close the laptop"])
 	match c:
 		0:
-			Game.journalism_trust += 1
-			Game.flags["laptop_replied"] = true
-			await Game.say(["You type: \"I'm in. What do you need?\"", "Read receipt: instantly. Journalism Club trust went up."])
+			Game.stats.change_standing("journalism", 1)
+			Game.flags["laptop_replied"] = "journalism"
+			await Game.say(["You type: \"I'm in. What do you need?\"", "Read receipt: instantly. The Journalism Club will remember that you answered."])
+			Game.stats.grant_xp("charisma", 1, "laptop_reply")
 		1:
-			Game.society_trust += 1
-			Game.flags["laptop_replied"] = true
-			await Game.say(["You type: \"I'll be there.\"", "A reply arrives before you hit send: \"We know.\" Society trust went up."])
+			Game.stats.change_standing("society", 1)
+			Game.flags["laptop_replied"] = "society"
+			await Game.say(["You type: \"I'll be there.\"", "A reply arrives before you hit send: \"We know.\" The Society has noted your loyalty."])
+			Game.stats.grant_xp("charisma", 1, "laptop_reply")
 		_:
 			await Game.say(["You close the laptop. Your reflection in the black screen takes a moment too long to close its eyes."])
+
+
+func _laptop_followup() -> void:
+	var choice: String = Game.flags.get("society_choice", "")
+	if choice == "gave_id" and Game.stats.claim("email_after_gave_id"):
+		Game.stats.change_standing("journalism", -1)
+		await Game.say([
+			"[color=#d2aa5a]FROM: The Journalism Club[/color]\n\"Someone saw you hand something to Imogen Vale in the east wing. Tell us we're wrong.\"",
+			"You don't reply. The Journalism Club trusts you a little less.",
+		])
+	elif choice == "kept_id" and Game.stats.claim("email_after_kept_id"):
+		Game.stats.change_standing("journalism", 1)
+		await Game.say([
+			"[color=#d2aa5a]FROM: The Journalism Club[/color]\n\"We heard you stood up to the Society. Whatever you found, keep it safe. We'll come to you.\"",
+			"The Journalism Club trusts you a little more.",
+		])
+	else:
+		await Game.say(["Your inbox. No new messages.", "The webcam light blinks on for a second, then off."])
 
 
 func _candle() -> void:

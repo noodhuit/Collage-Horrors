@@ -1,4 +1,4 @@
-# Collage Horrors: first playable prototype (Godot 4)
+# College Horrors: playable prototype (Godot 4)
 
 Act I, "The Newcomer". Three walkable rooms, one boss and a turn-based battle, all built from the design document and the two sprite sheets.
 
@@ -17,38 +17,66 @@ The first time it opens, Godot imports the art. That takes a few seconds.
 | WASD / Arrow keys | Walk |
 | E / Space / Enter | Interact, advance dialogue, confirm |
 | Mouse | Click battle buttons and dialogue choices |
-| Esc | Back out of the attack menu in battle |
+| C / Tab / I | Open or close the Student Record (character screen) |
+| Esc | Close menus, back out of the attack menu in battle |
 | F11 | Toggle fullscreen |
 
 ## What is in this version
 
-**Dorm Room 13** (`scenes/dorm.tscn`, `scripts/rooms/dorm.gd`)
-- Bed: rest to restore HP.
-- Bookshelf: four lore books about the college's past, which cycle each time you read.
-- Desk with a laptop: emails from the Journalism Club and the Society. Your reply raises `journalism_trust` or `society_trust`, the double-agent variables from the design doc.
-- Also a candle, the window and a portrait. The door leads to the hallway.
+### Character progression (`scripts/player_stats.gd`)
+All player data lives in one place, `Game.stats`, so it survives every room change and battle.
 
-**East Wing Hallway** (`scenes/hallway.tscn`, `scripts/rooms/hallway.gd`)
-- The first boss, **The Possessed Student**, stands on the runner. Get within her detection radius and the battle starts. Higher Stealth shrinks that radius, so you can sneak past along the wall, as the stealth loop in the design doc describes.
-- After you win, she drops a piece of evidence (a 1962 student ID with your photo on it).
-- Doors at each end lead to the dorm and the classroom.
+- **Four attributes: Intelligence, Charisma, Strength and Speed.** Each has a level (1 to 10) and experience. A level needs `2 + level` experience to fill.
+- **Where experience comes from:**
+  - **Classes:** one lecture a day in Lecture Hall IV, rotating through Latin and Memory, Rhetoric, and Logic and Reflex. A topic's first lecture gives the full reward. Repeats give 1 Intelligence.
+  - **Battles:** a one-time reward for beating the boss. Strength for winning, Speed for each dodge, Intelligence for using Study or Latin, and Charisma for Sharp Retort.
+  - **Dialogue and puzzles:** the Society Member, the laptop reply, the Latin primer on the bookshelf, and the attendance register puzzle.
+- **No farming:** every reward has a one-time source id, and lectures are once per day.
+- **Feedback:** each gain shows a corner notice, and each level-up shows a banner with a chime.
+- **How each attribute changes play:**
+  - **Intelligence:** Recite Latin power (`5 + 3 x level`). At level 3 it unlocks a scholarly answer for the Society Member and a hidden clue in the attendance register and the yearbook.
+  - **Charisma:** Sharp Retort damage. At level 2 and level 3 it unlocks persuasion options with the Society Member. At level 3, Retort lowers her attack by two stages.
+  - **Strength:** Textbook Bash damage. Maximum health is `32 + 4 x level`.
+  - **Speed:** walking speed, how close you can get to the boss before she notices, your chance to run away, and turn order. At Speed 2 or higher you act before the boss. Below that, she strikes first.
 
-**Lecture Hall IV** (`scenes/classroom.tscn`, `scripts/rooms/classroom.gd`)
-- Nine student desks, a chalkboard, a lectern with an attendance register, and a campus map.
-- **Every time you enter, Intelligence goes up by 1.** A "+1 INTELLIGENCE" banner appears and the chalkboard shows your current INT.
+### Student Record (`scripts/ui/character_menu.gd`)
+Press **C** or click the HUD button. It shows:
+- each attribute with its icon, level, experience bar and what it currently does
+- your health bar
+- your standing with the Society and the Journalism Club, plus your Suspicion
+- your satchel. Click Chamomile Tea to drink it outside battle.
 
-**Turn-based battle** (`scenes/battle.tscn`, `scripts/battle.gd`)
-- Laid out like a classic monster-battler: the enemy is top-right, your character's back is bottom-left, there are HP boxes, and a message box sits next to a **FIGHT / BAG / STUDY / RUN** menu.
-- FIGHT opens four attack buttons, each with PP:
-  - **Textbook Bash** (Strength): plain damage.
-  - **Recite Latin** (Intelligence): super effective against her, and its power is `5 + 3 x INT`. Visiting the classroom makes it stronger.
-  - **Sharp Retort** (Charisma): small damage and lowers her attack.
-  - **Slip Away** (Stealth): raises your evasion.
-- BAG: chamomile tea heals 15 HP. You carry 3.
-- STUDY: reveals her HP and weakness and raises your critical-hit chance.
-- RUN: the chance of escaping grows with Stealth.
-- Her moves use the sprite sheet's animations: Claw Swipe (Attack 1), Lunge (Attack 2), Tentacle Rift (Attack 3) and Whisper Your Name (lowers your evasion). Hit, hurt and death animations play too.
-- If you win, you gain +1 Strength and return to the hallway. If you lose, you wake up in your dorm bed with full HP.
+### Health during exploration (`scripts/ui/health_bar.gd`)
+The top-left HUD shows a health bar built from the same component the battle screen uses. It changes colour the same way (green, amber, red), updates the moment health changes, and reads the same value as the battle.
+
+### Rooms
+- **Dorm Room 13:**
+  - Sleeping in the bed restores health and starts a new day, which brings a new lecture.
+  - The bookshelf has lore books.
+  - The laptop has the first reply choice. Later emails react to what you did with the ID card.
+- **East Wing Hallway:**
+  - The Possessed Student waits here. If you get close, the fight starts.
+  - After you beat her, she drops the Torn Student ID. The card and its glow belong to one node, so picking it up removes both, and it stays gone.
+  - Imogen Vale of the Society then waits in the middle of the hallway. She calls you over and asks two questions (see below).
+- **Lecture Hall IV:** has the day's lecture, the chalkboard, desks and the attendance register puzzle.
+
+### The Society Member (end of `scripts/rooms/hallway.gd`)
+1. **"What did you see?"**
+   - Tell everything: Society standing goes up.
+   - Claim it was a costume: Society standing goes down and Suspicion goes up.
+   - **Charisma 2:** turn the question back on her and learn who the ghost was.
+   - **Intelligence 3:** quote the Latin motto.
+2. **"Hand over the ID card."**
+   - Hand it over: the ID is removed from your satchel and Society standing goes up by 2.
+   - Refuse: you keep it, Society standing goes down by 2 and Suspicion goes up.
+   - **Charisma 3:** talk your way into keeping it without losing standing.
+
+Every answer builds Charisma. If you haven't picked up the ID yet, she sends you to fetch it and asks again later. Answers are stored in `Game.flags`, so each reward or penalty applies once, and her lines afterwards depend on what you chose. The Journalism Club's next email also reacts.
+
+### Turn-based battle (`scripts/battle.gd`)
+- The menu is **FIGHT / BAG / STUDY / RUN**. FIGHT opens four attack buttons, with a description strip and a uses-left panel.
+- Turn order comes from Speed. Damage comes from Strength, Intelligence and Charisma. Running away depends on Speed.
+- If you lose, you wake up in your dorm with full health and keep all your progress.
 
 ## Art and sizes
 
@@ -65,7 +93,9 @@ To regenerate the art, run `python3 slice.py`, `python3 art.py` and `python3 sfx
 ```
 project.godot          settings, Game autoload, 640x360 pixel viewport
 scenes/                title, dorm, hallway, classroom, battle
-scripts/game.gd        global state (stats, HP, flags, trust), HUD, dialogue, fades, audio
+scripts/game.gd        scene flow, story flags, day counter, HUD, notices, fades, audio
+scripts/player_stats.gd  attributes, experience, health, satchel, faction standing
+scripts/ui/            health_bar.gd (shared bar) and character_menu.gd (Student Record)
 scripts/room.gd        shared room logic: walls, props, y-sorting, doors, lights, interactions
 scripts/player.gd      top-down movement and 4-direction walk animation
 scripts/dialogue.gd    typewriter dialogue box with choices
@@ -74,13 +104,27 @@ assets/sprites/        sliced character strips and attack effects
 assets/rooms/          room backgrounds
 assets/props/          furniture
 assets/source/         your original sprite sheets (Godot ignores this folder)
-tests/                 automated play-through: run res://tests/smoke.tscn
+tests/                 automated play-through (smoke.tscn) and a Student Record screenshot (menu_shot.tscn)
 ```
 
 ## Automated check
 
-`tests/smoke.tscn` plays through the whole loop and prints PASS or FAIL for each step: title, dorm, laptop reply, the door to the hallway, sneaking past the boss, the classroom INT boost (checked twice), back to the hallway, the boss encounter, and winning the battle. To run it headless:
+`tests/smoke.tscn` plays the whole loop and prints PASS or FAIL for 40 checks. It covers:
+- no raw variable text anywhere on screen
+- the HUD health bar following damage and healing
+- the Student Record
+- tea
+- class progression and the once-per-day rule
+- sleeping
+- the boss fight and its rewards
+- the ID card and glow disappearing together
+- the Society Member's choices
+- repeat-talk protection
+- persistence after leaving and returning
+
+Set `CHOICE=1` to test the refuse path instead of cooperate.
 
 ```
 godot --headless res://tests/smoke.tscn
+CHOICE=1 godot --headless res://tests/smoke.tscn
 ```

@@ -1,5 +1,7 @@
 extends CanvasLayer
 ## Bottom-of-screen dialogue box with typewriter text and optional choices.
+## A choice can be a String, or a Dictionary {"text": String, "disabled": bool}
+## for options locked behind an attribute requirement.
 
 signal advanced
 signal choice_made(index: int)
@@ -24,9 +26,16 @@ func _ready() -> void:
 	add_child(root)
 
 	panel = PanelContainer.new()
-	panel.position = Vector2(16, 266)
-	panel.custom_minimum_size = Vector2(608, 86)
-	panel.size = Vector2(608, 86)
+	var sb: StyleBoxFlat = Game.theme.get_stylebox("panel", "PanelContainer").duplicate()
+	sb.bg_color = Color(0.06, 0.035, 0.05, 0.97)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 7
+	sb.content_margin_bottom = 9
+	panel.add_theme_stylebox_override("panel", sb)
+	panel.position = Vector2(16, 262)
+	panel.custom_minimum_size = Vector2(608, 90)
+	panel.size = Vector2(608, 90)
 	root.add_child(panel)
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 2)
@@ -38,13 +47,13 @@ func _ready() -> void:
 	text_label.bbcode_enabled = true
 	text_label.fit_content = true
 	text_label.scroll_active = false
-	text_label.custom_minimum_size = Vector2(590, 40)
+	text_label.custom_minimum_size = Vector2(584, 40)
 	vb.add_child(text_label)
 
 	arrow = Label.new()
 	arrow.text = "▼"
 	arrow.add_theme_color_override("font_color", Game.C_BRASS)
-	arrow.position = Vector2(604, 334)
+	arrow.position = Vector2(602, 334)
 	root.add_child(arrow)
 
 	choice_box = VBoxContainer.new()
@@ -74,23 +83,33 @@ func ask(text: String, options: Array, speaker := "") -> int:
 	var buttons: Array[Button] = []
 	for i in options.size():
 		var b := Button.new()
-		b.text = str(options[i])
+		var opt = options[i]
+		if opt is Dictionary:
+			b.text = str(opt.get("text", ""))
+			b.disabled = bool(opt.get("disabled", false))
+		else:
+			b.text = str(opt)
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.custom_minimum_size = Vector2(240, 0)
+		b.custom_minimum_size = Vector2(280, 0)
 		var idx := i
 		b.pressed.connect(func(): choice_made.emit(idx))
 		b.focus_entered.connect(func(): Game.sfx("blip", -6.0))
 		choice_box.add_child(b)
 		buttons.append(b)
 	await get_tree().process_frame
-	choice_box.position = Vector2(624 - choice_box.size.x, 262 - choice_box.size.y)
+	choice_box.position = Vector2(624 - choice_box.size.x, panel.position.y - 4 - choice_box.size.y)
 	choosing = true
+	var first_enabled := 0
+	for i in buttons.size():
+		if not buttons[i].disabled:
+			first_enabled = i
+			break
 	if buttons.size() > 0:
-		buttons[0].grab_focus()
+		buttons[first_enabled].grab_focus()
 	var picked: int
 	if Game.auto_advance:
 		await get_tree().process_frame
-		picked = 0
+		picked = Game.test_choice if Game.test_choice >= 0 and Game.test_choice < buttons.size() and not buttons[Game.test_choice].disabled else first_enabled
 	else:
 		picked = await choice_made
 	choosing = false
@@ -107,6 +126,11 @@ func _type(text: String, speaker: String) -> void:
 	text_label.text = text
 	text_label.visible_characters = 0
 	arrow.visible = false
+	# grow upwards if a line needs more room, so text never spills off-screen
+	panel.size = Vector2(608, 90)
+	await get_tree().process_frame
+	panel.size.y = maxf(90.0, panel.get_combined_minimum_size().y)
+	panel.position.y = 352.0 - panel.size.y
 	typing = true
 	var total := text_label.get_total_character_count()
 	var n := 0

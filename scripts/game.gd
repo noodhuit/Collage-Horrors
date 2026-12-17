@@ -1,8 +1,8 @@
 extends Node
-## Global game state, UI layers (HUD, dialogue, fades) and helpers.
-## Autoloaded as "Game".
-
-signal stats_changed
+## Scene flow, story flags, UI layers (HUD, dialogue, notices, character
+## record, fades), audio and sprite helpers. Autoloaded as "Game".
+## The player's attributes, health and satchel live in Game.stats
+## (scripts/player_stats.gd).
 
 const FONT_PATH := "res://assets/fonts/PixelifySans.ttf"
 const TITLE_FONT_PATH := "res://assets/fonts/Jacquard12.ttf"
@@ -20,13 +20,6 @@ const C_BURG := Color("642028")
 const C_INK := Color("0e0a0c")
 const C_PANEL := Color(0.075, 0.045, 0.06, 0.94)
 
-# Sprite strips sliced from the provided sheets (64x64-class characters).
-const PLAYER_ANIMS := {
-	"down": "res://assets/sprites/player_down.png",
-	"left": "res://assets/sprites/player_left.png",
-	"right": "res://assets/sprites/player_right.png",
-	"up": "res://assets/sprites/player_up.png",
-}
 # name: [path, frames, frame_w, frame_h, fps, loop]
 const BOSS_ANIMS := {
 	"idle": ["res://assets/sprites/boss_idle.png", 4, 51, 64, 5.0, true],
@@ -40,14 +33,9 @@ const BOSS_ANIMS := {
 }
 
 # ---------------------------------------------------------------- state
-var stats := {"intelligence": 1, "strength": 1, "stealth": 1, "charisma": 1}
-var max_hp := 36
-var hp := 36
-var tea := 3
+var stats  # player_stats.gd: attributes, health, satchel, standing
 var flags := {}
-var journalism_trust := 0
-var society_trust := 0
-var evidence: Array[String] = []
+var day := 1
 
 var next_spawn := "start"
 var spawn_override = null   # Vector2 or null
@@ -55,30 +43,40 @@ var return_pos := Vector2.ZERO
 var busy := false
 var transitioning := false
 var auto_advance := false   # used by automated tests to skip key presses
+var test_choice := -1       # automated tests: which dialogue option to pick
 
 # ---------------------------------------------------------------- ui
 var font: FontFile
+var ui_font: FontVariation
 var title_font: FontFile
 var theme: Theme
 var dialogue  # dialogue.gd instance
+var character_menu  # character_menu.gd instance
 var hud_layer: CanvasLayer
 var hud_room: Label
-var hud_hp: Label
-var hud_stats: Label
+var hud_health  # health_bar.gd instance
 var fade_layer: CanvasLayer
 var fade_rect: ColorRect
+var notice_layer: CanvasLayer
 var toast_label: Label
+var notice_box: VBoxContainer
+var _toast_queue: Array[String] = []
+var _toast_running := false
 var fx_layer: CanvasLayer
 var _sfx_players: Array[AudioStreamPlayer] = []
 var _sfx_cache := {}
 var music: AudioStreamPlayer
 var _music_name := ""
-var _player_frames: SpriteFrames
+var _char_frames := {}
 var _boss_frames: SpriteFrames
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	stats = preload("res://scripts/player_stats.gd").new()
+	add_child(stats)
+	stats.reset()
+	stats.attribute_changed.connect(_on_attribute_changed)
 	_setup_input()
 	_setup_theme()
 	_setup_layers()
@@ -93,15 +91,9 @@ func _ready() -> void:
 
 
 func new_game() -> void:
-	stats = {"intelligence": 1, "strength": 1, "stealth": 1, "charisma": 1}
-	max_hp = 36
-	hp = max_hp
-	tea = 3
 	flags = {}
-	journalism_trust = 0
-	society_trust = 0
-	evidence = []
-	stats_changed.emit()
+	day = 1
+	stats.reset()
 
 
 # ---------------------------------------------------------------- input
@@ -122,6 +114,7 @@ func _setup_input() -> void:
 	_add_action("interact", [KEY_E, KEY_SPACE, KEY_ENTER, KEY_KP_ENTER])
 	_add_action("cancel", [KEY_ESCAPE, KEY_BACKSPACE, KEY_Q])
 	_add_action("toggle_fullscreen", [KEY_F11])
+	_add_action("character_menu", [KEY_C, KEY_TAB, KEY_I])
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -146,11 +139,19 @@ func _setup_theme() -> void:
 	font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
 	font.hinting = TextServer.HINTING_NONE
 	font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	# Wider word gaps and one extra pixel between letters keep the pixel
+	# font readable at 640x360.
+	ui_font = FontVariation.new()
+	ui_font.base_font = font
+	ui_font.spacing_space = 3
+	ui_font.spacing_glyph = 1
 	title_font = load(TITLE_FONT_PATH)
 	title_font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
 	theme = Theme.new()
-	theme.default_font = font
+	theme.default_font = ui_font
 	theme.default_font_size = 16
+	theme.set_constant("line_spacing", "Label", 1)
+	theme.set_constant("line_separation", "RichTextLabel", 3)
 	var panel := _box(C_PANEL, C_BRASS)
 	theme.set_stylebox("panel", "PanelContainer", panel)
 	theme.set_stylebox("panel", "Panel", panel)
@@ -166,7 +167,9 @@ func _setup_theme() -> void:
 	theme.set_color("font_disabled_color", "Button", Color("6a5a4a"))
 	theme.set_color("font_color", "Label", C_PARCH)
 	theme.set_color("default_color", "RichTextLabel", C_PARCH)
-	theme.set_font("normal_font", "RichTextLabel", font)
+	theme.set_font("normal_font", "RichTextLabel", ui_font)
+	theme.set_font("italics_font", "RichTextLabel", ui_font)
+	theme.set_font("bold_font", "RichTextLabel", ui_font)
 	theme.set_font_size("normal_font_size", "RichTextLabel", 16)
 	var bar_bg := _box(Color("1a0e10"), C_INK, 1)
 	bar_bg.set_content_margin_all(0)
@@ -207,36 +210,58 @@ void fragment() {
 	var hud := PanelContainer.new()
 	hud.theme = theme
 	hud.position = Vector2(6, 6)
-	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.custom_minimum_size = Vector2(150, 0)
 	hud_layer.add_child(hud)
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 0)
+	vb.add_theme_constant_override("separation", 2)
 	hud.add_child(vb)
 	hud_room = Label.new()
 	hud_room.add_theme_color_override("font_color", C_BRASS)
 	vb.add_child(hud_room)
-	hud_hp = Label.new()
-	vb.add_child(hud_hp)
-	hud_stats = Label.new()
-	hud_stats.add_theme_font_size_override("font_size", 16)
-	vb.add_child(hud_stats)
+	hud_health = preload("res://scripts/ui/health_bar.gd").new("Health", 138.0)
+	vb.add_child(hud_health)
+	var record := Button.new()
+	record.text = "Student Record  [C]"
+	record.focus_mode = Control.FOCUS_NONE
+	var small := _box(Color("2a1218"), Color("6e4a2a"), 1)
+	small.set_content_margin_all(2)
+	for st in ["normal", "hover", "pressed"]:
+		record.add_theme_stylebox_override(st, small if st == "normal" else _box(Color("4a1a24"), C_BRASS, 1))
+	record.get_theme_stylebox("hover").set_content_margin_all(2)
+	record.get_theme_stylebox("pressed").set_content_margin_all(2)
+	record.pressed.connect(func(): open_character_menu())
+	vb.add_child(record)
 	hud_layer.visible = false
-	stats_changed.connect(_refresh_hud)
+	stats.hp_changed.connect(func(h, m): hud_health.set_values(h, m, hud_layer.visible))
 
+	# notices sit on their own layer so they also show after battles
+	notice_layer = CanvasLayer.new()
+	notice_layer.layer = 40
+	add_child(notice_layer)
 	toast_label = Label.new()
 	toast_label.theme = theme
 	toast_label.add_theme_color_override("font_color", Color("f2d58a"))
 	toast_label.add_theme_color_override("font_outline_color", C_INK)
-	toast_label.add_theme_constant_override("outline_size", 4)
+	toast_label.add_theme_constant_override("outline_size", 5)
 	toast_label.add_theme_font_size_override("font_size", 32)
 	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	toast_label.size = Vector2(640, 40)
 	toast_label.position = Vector2(0, 120)
 	toast_label.modulate.a = 0.0
-	hud_layer.add_child(toast_label)
+	toast_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	notice_layer.add_child(toast_label)
+	notice_box = VBoxContainer.new()
+	notice_box.theme = theme
+	notice_box.position = Vector2(440, 8)
+	notice_box.custom_minimum_size = Vector2(192, 0)
+	notice_box.alignment = BoxContainer.ALIGNMENT_BEGIN
+	notice_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	notice_layer.add_child(notice_box)
 
 	dialogue = preload("res://scripts/dialogue.gd").new()
 	add_child(dialogue)
+	character_menu = preload("res://scripts/ui/character_menu.gd").new()
+	add_child(character_menu)
 
 	fade_layer = CanvasLayer.new()
 	fade_layer.layer = 50
@@ -252,29 +277,63 @@ func show_hud(on: bool, room_name := "") -> void:
 	hud_layer.visible = on
 	if room_name != "":
 		hud_room.text = room_name
-	_refresh_hud()
+	hud_health.set_values(stats.hp, stats.max_hp)
 
 
-func _refresh_hud() -> void:
-	if hud_hp == null:
+func open_character_menu() -> void:
+	if busy or transitioning or not hud_layer.visible:
 		return
-	hud_hp.text = "HP %d/%d   Tea x%d" % [hp, max_hp, tea]
-	hud_stats.text = "INT %d  STR %d  STL %d  CHA %d" % [stats.intelligence, stats.strength, stats.stealth, stats.charisma]
+	character_menu.open()
 
 
-func add_stat(stat: String, amount := 1) -> void:
-	stats[stat] = int(stats[stat]) + amount
-	stats_changed.emit()
-
-
+## Big centred banner, queued so banners never overwrite each other.
 func toast(text: String) -> void:
-	toast_label.text = text
-	toast_label.position = Vector2(0, 130)
-	var tw := create_tween()
-	tw.tween_property(toast_label, "modulate:a", 1.0, 0.25)
-	tw.parallel().tween_property(toast_label, "position:y", 110.0, 0.6)
-	tw.tween_interval(1.4)
-	tw.tween_property(toast_label, "modulate:a", 0.0, 0.5)
+	_toast_queue.append(text)
+	if not _toast_running:
+		_run_toasts()
+
+
+func _run_toasts() -> void:
+	_toast_running = true
+	while not _toast_queue.is_empty():
+		toast_label.text = _toast_queue.pop_front()
+		toast_label.position = Vector2(0, 130)
+		var tw := create_tween()
+		tw.tween_property(toast_label, "modulate:a", 1.0, 0.25)
+		tw.parallel().tween_property(toast_label, "position:y", 110.0, 0.6)
+		tw.tween_interval(1.2)
+		tw.tween_property(toast_label, "modulate:a", 0.0, 0.4)
+		await tw.finished
+	_toast_running = false
+
+
+## Small notice in the top-right corner, e.g. "+2 Charisma experience".
+func notice(text: String, color := C_PARCH) -> void:
+	var p := PanelContainer.new()
+	var l := Label.new()
+	l.text = text
+	l.add_theme_color_override("font_color", color)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(178, 0)
+	p.add_child(l)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	notice_box.add_child(p)
+	var tw := p.create_tween()
+	p.modulate.a = 0.0
+	tw.tween_property(p, "modulate:a", 1.0, 0.2)
+	tw.tween_interval(2.6)
+	tw.tween_property(p, "modulate:a", 0.0, 0.5)
+	tw.tween_callback(p.queue_free)
+
+
+func _on_attribute_changed(id: String, levels_gained: int, xp_gained: int) -> void:
+	if xp_gained <= 0:
+		return
+	var info: Dictionary = stats.ATTRIBUTES[id]
+	notice("+%d %s experience" % [xp_gained, info.name], info.color)
+	if levels_gained > 0:
+		sfx("chime")
+		toast("%s rose to %d" % [info.name, stats.level(id)])
 
 
 # ---------------------------------------------------------------- scenes
@@ -335,12 +394,11 @@ func end_battle(result: String) -> void:
 			spawn_override = Vector2(maxf(120.0, return_pos.x - 110.0), return_pos.y)
 			get_tree().change_scene_to_file(HALLWAY)
 		_:
-			hp = max_hp
+			stats.full_heal()
 			flags["woke_after_loss"] = true
 			next_spawn = "bed"
 			spawn_override = null
 			get_tree().change_scene_to_file(DORM)
-	stats_changed.emit()
 	await get_tree().process_frame
 	await get_tree().process_frame
 	await fade(0.0, 0.6)
@@ -385,12 +443,18 @@ func play_music(track: String) -> void:
 
 # ---------------------------------------------------------------- sprite frames
 func player_frames() -> SpriteFrames:
-	if _player_frames:
-		return _player_frames
+	return character_frames("player")
+
+
+## Builds walk/idle animations for a 64x64, 3-frame, 4-direction character
+## strip set named "<prefix>_<direction>.png" (player and Society Member).
+func character_frames(prefix: String) -> SpriteFrames:
+	if _char_frames.has(prefix):
+		return _char_frames[prefix]
 	var sf := SpriteFrames.new()
 	sf.remove_animation("default")
-	for dir in PLAYER_ANIMS:
-		var tex: Texture2D = load(PLAYER_ANIMS[dir])
+	for dir in ["down", "left", "right", "up"]:
+		var tex: Texture2D = load("res://assets/sprites/%s_%s.png" % [prefix, dir])
 		var frames := []
 		for i in 3:
 			var at := AtlasTexture.new()
@@ -403,7 +467,7 @@ func player_frames() -> SpriteFrames:
 			sf.add_frame("walk_" + dir, frames[i])
 		sf.add_animation("idle_" + dir)
 		sf.add_frame("idle_" + dir, frames[1])
-	_player_frames = sf
+	_char_frames[prefix] = sf
 	return sf
 
 
